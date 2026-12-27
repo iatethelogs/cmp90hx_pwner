@@ -36,6 +36,7 @@
 6) INSTALL 4-BEEP AT START
 7) INSTALL FAN/GPU HELPERS
 8) UNINSTALL
+9) INSTALL NVIDIA PSTATED
 0) EXIT
 ```
 ![mainmenu](images/menu.jpg)
@@ -77,24 +78,26 @@
 
 ### ENABLE P2P
 
-**Экспериментальный BAR1 P2P.** При COMPUTE UNLOCK встроенный патч 0200 накладывается поверх существующей цепочки 0014–0017 NVIDIA 610.43.03. ENABLE P2P автоматически пересобирает ранее установленный драйвер без BAR1. Режим запуска: `RMPcieP2PType=1` (BAR1 вместо mailbox). Используются штатные пути NVIDIA для BAR1/GMMU/peer PTE, без ручной подмены физических таблиц.
+**Экспериментальный BAR1 P2P.** Встроенный патч 0200 восстановлен по исходникам драйвера NVIDIA 610.43.03, на котором 28.09.2026 успешно прошёл двунаправленный CUDA SM read и 27.12.2026 NInfer обнаружил P2P между всеми пятью CMP 90HX. Патч содержит девять изменений в трёх файлах; штатные значения в `kernel_bif.c` не меняются. BAR1 выбирается параметром `RMPcieP2PType=1` только при ENABLE P2P.
+
+При COMPUTE UNLOCK патч 0200 применяется после 0014/0015 и перед Gen2-патчами 0016/0017, в одном модуле. На проверенном сентябрьском драйвере патчей Gen2 0016/0017 не было; совместная сборка с ними требует отдельной проверки на железе. ENABLE P2P проверяет SHA256 актуального патча и установленных модулей (nvidia и nvidia-uvm) и пересобирает драйвер при отсутствии или несовпадении квитанции сборки.
 
 `nvidia-smi topo -p2p` и `cudaMemcpyPeer` **не подтверждают** прямой доступ CUDA-ядер к памяти соседней GPU. В пункте меню `3) ENABLE P2P` CUDA-тест выполняется автоматически, если установлен `nvcc`: `SIGBUS`, ошибка чтения или неверные данные означают провал. Без `nvcc` совместимость SM/LLM остаётся непроверенной. BAR1 должен покрывать весь framebuffer (10 GiB на CMP 90HX).
 
 Включает peer-to-peer обмен между CMP 90HX для текущей сессии драйвера. P2P требует уже установленный Compute Unlock: пункт использует тот же патченный `nvidia.ko`, но перезагружает его один раз с параметрами P2P и выставляет IOMMU groups в `identity`.
 
-P2P не прописывается в автозапуск и не меняет обычный compute handoff. После перезагрузки, перезапуска compute service или выгрузки драйвера P2P нужно включать заново через `ENABLE P2P`.
+P2P не прописывается в автозапуск. При ручном Gen2 уже активные параметры BAR1 передаются через все перезагрузки патченного модуля; после перезагрузки сервера или внешней выгрузки драйвера P2P нужно включать заново через `ENABLE P2P`.
 
 Рекомендуемый порядок:
 
 ```text
 1) COMPUTE UNLOCK - выполнить один раз
-2) PCIe GEN2 - включить Gen2 после загрузки сервера
-3) ENABLE P2P - включить P2P после успешного Gen2
+3) ENABLE P2P - включить BAR1
+2) PCIe GEN2 - включить Gen2 с активным BAR1
 4) VERIFY - проверить compute unlock, P2P status и PCIe link
 ```
 
-Gen2 не является строгим условием для самой кнопки P2P, но для производительности лучше сначала включить Gen2, а уже затем P2P. На проверенной паре CMP 90HX `0000:02:00.0 -> 0000:03:00.0` и обратно был получен реальный peer copy около `6.70 GB/s` при `buffer size: 256 MiB, iterations: 32` на PCIe Gen2.
+Сначала включите P2P, затем Gen2: повторная загрузка драйвера для P2P может сбросить скорость PCIe. На проверенной паре CMP 90HX `0000:02:00.0 -> 0000:03:00.0` и обратно был получен реальный peer copy около `6.70 GB/s` при `buffer size: 256 MiB, iterations: 32` на PCIe Gen2.
 
 Для ручной проверки можно использовать:
 
@@ -125,12 +128,18 @@ sudo ./cmp90hxpwner.sh
 
 ```text
 1) COMPUTE UNLOCK - выполнить один раз
-2) PCIe GEN2 - включить Gen2
-3) ENABLE P2P - включить P2P для текущей сессии драйвера
+3) ENABLE P2P - включить BAR1
+2) PCIe GEN2 - включить Gen2 с активным BAR1
 4) VERIFY - проверить Compute Unlock, P2P status и PCIe link
 ```
 
 ![PCIEGEN2](images/pcie.jpg)
+
+### NVIDIA PSTATED
+
+Пункт `9) INSTALL NVIDIA PSTATED` (или `--install-pstated`) устанавливает Linux-бинарник из релизов проекта [sasha0552/nvidia-pstated](https://github.com/sasha0552/nvidia-pstated), если его ещё нет. Существующий systemd unit сохраняется. Требуются соответствующие драйверу библиотеки libnvidia-api.so.1 и libnvidia-ml.so.1.
+
+Перед COMPUTE UNLOCK, ENABLE P2P и Gen2 (включая отдельный ручной reload) останавливаются `nvidia-pstated` и `nvidia-persistenced`, выключается persistence mode. После завершения всей операции, в том числе при ошибке, если драйвер работает, PM и установленные службы включаются обратно. Вложенные циклы Gen2 не запускают службы раньше времени. UNINSTALL оставляет их остановленными, поскольку драйвер удаляется.
 
 ## После перезагрузки
 
@@ -138,7 +147,7 @@ Compute Unlock сохраняется и активируется автомат
 
 PCIe Gen2 не сохраняется - после каждой перезагрузки его нужно включать повторно через `PCIe GEN2`.
 
-P2P тоже не сохраняется - после каждой перезагрузки или перезагрузки NVIDIA-драйвера его нужно включать повторно через `ENABLE P2P`.
+P2P тоже не сохраняется после перезагрузки сервера или внешней перезагрузки NVIDIA-драйвера; повторите `ENABLE P2P`, затем `PCIe GEN2`.
 
 Если сервер перезагружать не требуется, для простоя карт можно использовать `gpu-idle`, а перед нагрузкой - `gpu-full`.
 
@@ -202,6 +211,7 @@ A tool for CMP 90HX with independent actions: applying the compute unlock, manua
 6) INSTALL 4-BEEP AT START
 7) INSTALL FAN/GPU HELPERS
 8) UNINSTALL
+9) INSTALL NVIDIA PSTATED
 0) EXIT
 ```
 
@@ -242,24 +252,26 @@ Once Compute Unlock and Gen2 are working reliably, I recommend avoiding unnecess
 
 ### ENABLE P2P
 
-**Experimental BAR1 P2P.** Embedded patch 0200 is layered on the existing NVIDIA 610.43.03 compute/Gen2 patches (0014–0017). ENABLE P2P rebuilds a previously installed legacy module when needed and sets `RMPcieP2PType=1` instead of mailbox mode. It uses NVIDIA's native BAR1/GMMU/peer PTE handling.
+**Experimental BAR1 P2P.** Embedded patch 0200 was recovered from the NVIDIA 610.43.03 driver sources that passed the bidirectional CUDA SM read test on 2026-09-28 and allowed NInfer to detect peer memory access between all five CMP 90HX GPUs on 2026-12-27. It contains nine changes across three files and leaves the stock `kernel_bif.c` defaults unchanged. BAR1 is selected by `RMPcieP2PType=1` only during ENABLE P2P.
+
+COMPUTE UNLOCK applies patch 0200 after 0014/0015 and before the Gen2 patches 0016/0017, in one module. The tested September driver did not include Gen2 patches 0016/0017; the combined build still needs hardware validation. ENABLE P2P checks the SHA256 of the current patch and the installed nvidia and nvidia-uvm modules, rebuilding if the build receipt is missing or does not match.
 
 A passing topology check or `cudaMemcpyPeer` **does not prove** that CUDA SM kernels can read peer VRAM. The `3) ENABLE P2P` menu action runs the embedded CUDA test automatically when `nvcc` is available. SIGBUS, incorrect data or peer-access errors are reported as failures; without `nvcc`, direct SM/LLM support remains unverified. Full-size BAR1 (at least 10 GiB for CMP 90HX) is required.
 
 Enables peer-to-peer transfers between CMP 90HX cards for the current driver session. P2P requires Compute Unlock: this action uses the same patched `nvidia.ko`, but reloads it once with P2P parameters and switches the relevant IOMMU groups to `identity`.
 
-P2P is not written to autostart and does not change the normal compute handoff. After a reboot, compute service restart, or NVIDIA driver unload/reload, enable P2P again through `ENABLE P2P`.
+P2P is not written to autostart. During manual Gen2, active BAR1 parameters are carried through the patched module reloads. After a reboot or an external NVIDIA driver reload, enable P2P again through `ENABLE P2P`.
 
 Recommended order:
 
 ```text
 1) COMPUTE UNLOCK - run once
-2) PCIe GEN2 - enable Gen2 after boot
-3) ENABLE P2P - enable P2P after successful Gen2
+3) ENABLE P2P - enable BAR1
+2) PCIe GEN2 - enable Gen2 with BAR1 active
 4) VERIFY - check Compute Unlock, P2P status, and the PCIe link
 ```
 
-Gen2 is not a strict requirement for pressing the P2P button, but for performance it is better to enable Gen2 first and P2P second. On a tested CMP 90HX pair, `0000:02:00.0 -> 0000:03:00.0` and the reverse direction reached a real peer copy result of about `6.70 GB/s` with `buffer size: 256 MiB, iterations: 32` on PCIe Gen2.
+Enable P2P first and Gen2 second: reloading the driver for P2P can reset the PCIe link speed. On a tested CMP 90HX pair, `0000:02:00.0 -> 0000:03:00.0` and the reverse direction reached a real peer copy result of about `6.70 GB/s` with `buffer size: 256 MiB, iterations: 32` on PCIe Gen2.
 
 For manual checks:
 
@@ -290,12 +302,18 @@ Then:
 
 ```text
 1) COMPUTE UNLOCK - run once
-2) PCIe GEN2 - enable Gen2
-3) ENABLE P2P - enable P2P for the current driver session
+3) ENABLE P2P - enable BAR1
+2) PCIe GEN2 - enable Gen2 with BAR1 active
 4) VERIFY - check Compute Unlock, P2P status, and the PCIe link
 ```
 
 ![PCIEGEN2](images/pcie.jpg)
+
+### NVIDIA PSTATED
+
+Menu item `9) INSTALL NVIDIA PSTATED` (or `--install-pstated`) installs the upstream Linux executable from [sasha0552/nvidia-pstated](https://github.com/sasha0552/nvidia-pstated) if absent. Existing systemd units are preserved. Matching libnvidia-api.so.1 and libnvidia-ml.so.1 are required.
+
+Before COMPUTE UNLOCK, ENABLE P2P and Gen2 (including a standalone manual reload), stop nvidia-pstated and nvidia-persistenced and disable persistence mode. Once the outer operation completes, including an error if the driver is responsive, re-enable PM and installed services. Nested Gen2 cycles do not restart the services prematurely. UNINSTALL leaves them stopped because the driver is removed.
 
 ## After reboot
 
@@ -303,7 +321,7 @@ Compute Unlock persists and is activated automatically.
 
 PCIe Gen2 does not persist - after every reboot, enable it again through `PCIe GEN2`.
 
-P2P also does not persist - after every reboot or NVIDIA driver reload, enable it again through `ENABLE P2P`.
+After a reboot or an external NVIDIA driver reload, run `ENABLE P2P` and then `PCIe GEN2` again.
 
 If the server does not need to be rebooted, use `gpu-idle` while the cards are idle and `gpu-full` before starting a workload.
 
