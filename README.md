@@ -139,7 +139,7 @@ sudo ./cmp90hxpwner.sh
 
 Пункт `9) INSTALL NVIDIA PSTATED` (или `--install-pstated`) устанавливает Linux-бинарник из релизов проекта [sasha0552/nvidia-pstated](https://github.com/sasha0552/nvidia-pstated), если его ещё нет. Существующий systemd unit сохраняется. Требуются соответствующие драйверу библиотеки libnvidia-api.so.1 и libnvidia-ml.so.1.
 
-Перед COMPUTE UNLOCK, ENABLE P2P и Gen2 (включая отдельный ручной reload) останавливаются `nvidia-pstated` и `nvidia-persistenced`, выключается persistence mode. После завершения всей операции, в том числе при ошибке, если драйвер работает, PM и установленные службы включаются обратно. Вложенные циклы Gen2 не запускают службы раньше времени. UNINSTALL оставляет их остановленными, поскольку драйвер удаляется.
+Перед COMPUTE UNLOCK, ENABLE P2P, Gen2 и VERIFY (включая отдельный ручной reload и P2P status) останавливаются `nvidia-pstated` и `nvidia-persistenced`, выключается persistence mode. После завершения всей операции, в том числе при ошибке, если драйвер работает, PM и установленные службы включаются обратно. Вложенные циклы Gen2 не запускают службы раньше времени. UNINSTALL оставляет их остановленными, поскольку драйвер удаляется.
 
 ## После перезагрузки
 
@@ -313,7 +313,7 @@ Then:
 
 Menu item `9) INSTALL NVIDIA PSTATED` (or `--install-pstated`) installs the upstream Linux executable from [sasha0552/nvidia-pstated](https://github.com/sasha0552/nvidia-pstated) if absent. Existing systemd units are preserved. Matching libnvidia-api.so.1 and libnvidia-ml.so.1 are required.
 
-Before COMPUTE UNLOCK, ENABLE P2P and Gen2 (including a standalone manual reload), stop nvidia-pstated and nvidia-persistenced and disable persistence mode. Once the outer operation completes, including an error if the driver is responsive, re-enable PM and installed services. Nested Gen2 cycles do not restart the services prematurely. UNINSTALL leaves them stopped because the driver is removed.
+Before COMPUTE UNLOCK, ENABLE P2P, Gen2 and VERIFY (including standalone manual reloads and P2P status), stop nvidia-pstated and nvidia-persistenced and disable persistence mode. Once the outer operation completes, including an error if the driver is responsive, re-enable PM and installed services. Nested Gen2 cycles do not restart the services prematurely. UNINSTALL leaves them stopped because the driver is removed.
 
 ## After reboot
 
