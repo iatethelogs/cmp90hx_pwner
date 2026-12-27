@@ -335,8 +335,17 @@ cmp90_modprobe_patched() {
 cmp90_power_pause() {
     local service
     for service in nvidia-pstated.service nvidia-persistenced.service; do
-        if systemctl is-active --quiet "$service" 2>/dev/null; then
+        # On manual actions cancel even pending starts. During boot, do
+        # not wait on a service ordered after the compute handoff.
+        if [[ "${CMP90_BOOT_HANDOFF:-0}" == 1 ]]; then
+            if systemctl is-active --quiet "$service" 2>/dev/null; then
+                systemctl stop "$service" || return 1
+            fi
+        elif systemctl cat "$service" >/dev/null 2>&1; then
             systemctl stop "$service" || return 1
+        fi
+        if systemctl is-active --quiet "$service" 2>/dev/null; then
+            echo "$service still active; refusing GPU operation"; return 1
         fi
     done
     # Do not let nvidia-smi implicitly load a module if it is absent.
@@ -960,7 +969,8 @@ verify_rejoin_compute_full() {
 }
 
 
-show_verify() {
+show_verify() (
+    cmp90_power_begin || return 1
     STEP_NO=0
     TOTAL_STEPS=4
     local failed=0
@@ -975,9 +985,10 @@ show_verify() {
     else
         warn 'VERIFY FAILED; details are in the right log pane. Program is still alive.'
     fi
+    cmp90_power_end || warn 'GPU power services not fully restored'
     ui '\nPress Enter to return: '
     [[ -t 0 ]] && read -r _ || true
-}
+)
 
 set_cmp_iommu_identity_now() {
     local dev group type_file before after groups=()
@@ -1403,9 +1414,11 @@ verify_p2p_runtime_status() {
     return 0
 }
 
-show_p2p_status() {
+show_p2p_status() (
+    cmp90_power_begin || return 1
     verify_p2p_runtime_status
-}
+    cmp90_power_end
+)
 
 show_enable_p2p() (
     cmp90_power_begin || return 1
@@ -1490,10 +1503,10 @@ EOF_PSTATED
         systemctl enable nvidia-persistenced.service 2>/dev/null || true
     fi
     systemctl enable nvidia-pstated.service || return 1
-    cmp90_power_resume
 )
 
-show_install_pstated() {
+show_install_pstated() (
+    cmp90_power_begin || return 1
     STEP_NO=0
     TOTAL_STEPS=1
     clear_left
@@ -1503,9 +1516,10 @@ show_install_pstated() {
     else
         warn 'PSTATED INSTALL FAILED; inspect the log'
     fi
+    cmp90_power_end || warn 'GPU power services not fully restored'
     ui '\nPress Enter to return: '
     [[ -t 0 ]] && read -r _ || true
-}
+)
 
 show_install_cuda() {
     STEP_NO=0
@@ -1617,13 +1631,14 @@ find_stock() {  # echo path of an unpatched nvidia.ko, if any
 [[ -n "$PATCHED_SRCV" ]] || { log "FATAL: patched nvidia.ko missing at $PATCHED_DIR"; exit 1; }
 [[ -c /dev/nvidiactl || -d /sys/module/nvidia ]] || true
 
+cmp90_power_begin || exit 1
+
 # Fast path: patched module already active with a live GPU.
 if [[ "$(loaded_srcv)" == "$PATCHED_SRCV" ]] && gpu_ok; then
     log "patched module already active (srcversion $PATCHED_SRCV)"
     exit 0
 fi
 
-cmp90_power_begin || exit 1
 STOCK="$(find_stock)"
 if [[ -n "$STOCK" ]]; then
     log "priming GPU with stock module: $STOCK"
@@ -2267,12 +2282,12 @@ main() {
     need_runtime
     mapfile -t BDFS < <(find_cmps)
     (( ${#BDFS[@]} > 0 )) || { log "FAIL: no CMP 90HX cards found"; exit 2; }
+    cmp90_capture_bar1
+    cmp90_power_begin || exit 1
     if [[ "${1:-}" == --verify-only ]]; then
         verify_links
         exit $?
     fi
-    cmp90_capture_bar1
-    cmp90_power_begin || exit 1
     log "LOG: $LOG"
     log "known-good card order: ${BDFS[*]}"
     log "tries: soft=$SOFT_MASK_TRIES aggressive=$AGGR_MASK_TRIES hard_FEAT=$HARD_FEAT_TRIES"
@@ -2361,6 +2376,7 @@ clean_install_unlock() (
 show_apply_gen2() (
     local had_bar1=0
     if cmp90_bar1_active; then had_bar1=1; fi
+    cmp90_power_begin || return 1
     STEP_NO=0
     TOTAL_STEPS=4
     if [[ "$had_bar1" == 1 ]]; then
@@ -2407,6 +2423,7 @@ show_apply_gen2() (
             ui 'No reboot is started automatically. Both tmux panes remain open.\n'
         fi
     fi
+    cmp90_power_end || warn 'GPU power services not fully restored'
     ui '\nPress Enter to return to the menu: '
     [[ -t 0 ]] && read -r _ || true
     return 0
